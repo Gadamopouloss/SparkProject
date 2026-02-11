@@ -3,26 +3,26 @@ from pyspark.sql.functions import col, count, desc, asc, month, year, dayofmonth
 from pyspark.sql.types import IntegerType, DoubleType, DateType
 
 def main():
-    # Arxikopoiisi Spark
+    # Initialize Spark
     spark = SparkSession.builder \
         .appName("CrimeProject") \
         .master("local[*]") \
         .getOrCreate()
 
-    # Gia na min bgazei polla logs
+    # To reduce excessive logs
     spark.sparkContext.setLogLevel("ERROR")
 
     print("Reading CSV data...")
     
-    # Fortosi tou arxeiou
+    # Load the CSV file
     raw_df = spark.read \
         .option("header", "true") \
         .option("delimiter", ";") \
         .option("inferSchema", "true") \
         .csv("CrimeData.csv")
 
-    # Metatropi ton typon dedomenon (Casting)
-    # Metatrepoume ta pedia se sosta types giati den ta pianei panta sosta
+    # Data type conversion (Casting)
+    # Convert columns to correct types because sometimes Spark infers them incorrectly
     df = raw_df.withColumn("DateOccured", col("DateOccured").cast(DateType())) \
                .withColumn("AreaCode", col("AreaCode").cast(IntegerType())) \
                .withColumn("CrimeCode", col("CrimeCode").cast(IntegerType())) \
@@ -32,7 +32,7 @@ def main():
                .withColumn("Latitude", col("Latitude").cast(DoubleType())) \
                .withColumn("Longitude", col("Longitude").cast(DoubleType()))
 
-    # --- Dimiourgia Star Schema ---
+    # --- Creating Star Schema ---
     print("Creating Dimensions and Fact table...")
 
     # 1. Area Dimension
@@ -52,7 +52,7 @@ def main():
     statuses = df.select("CaseStatusCode", "CaseStatusDescription").distinct()
 
     # 6. Victim Dimension
-    # Epeidi den exoume victim ID, ftiaxnoume ena diko mas me to monotonically_increasing_id
+    # Since we don't have a victim ID, we create our own using monotonically_increasing_id
     victims = df.select("VictimSex", "VictimDescentCode", "VictimDescent").distinct()
     victims = victims.withColumn("VictimID", monotonically_increasing_id())
 
@@ -62,31 +62,31 @@ def main():
     dates = dates.withColumn("Month", month("DateOccured"))
     dates = dates.withColumn("Day", dayofmonth("DateOccured"))
 
-    # Dimiourgia tou Fact Table (FactCrime)
-    # Kanoume join me to victim table gia na paroume to VictimID
+    # Create Fact Table (FactCrime)
+    # Join with victim table to get VictimID
     fact_df = df.join(victims, 
         (df.VictimSex == victims.VictimSex) & 
         (df.VictimDescentCode == victims.VictimDescentCode) &
         (df.VictimDescent == victims.VictimDescent), "left")
     
-    # Kratame mono ta kleidia kai ta metrics
+    # Keep only keys and metrics
     fact_crime = fact_df.select(
         "CaseID", "DateOccured", "AreaCode", "CrimeCode", 
         "PremisCode", "WeaponCode", "CaseStatusCode", 
         "VictimID", "VictimAge", "Latitude", "Longitude"
     )
 
-    # Cache gia kalyteri taxytita sta queries
+    # Cache for faster queries
     fact_crime.cache()
 
     # --- Queries / Reports ---
     print("Generating Reports...")
 
     # Report 1: Incidents per Area & Premis
-    # Join fact me area kai premis
+    # Join fact table with area and premis
     r1_join = fact_crime.join(areas, "AreaCode").join(premis, "PremisCode")
     r1 = r1_join.groupBy("AreaName", "PremisDescription").count()
-    # Taksinomisi
+    # Sorting
     r1 = r1.orderBy(asc("AreaName"), desc("count")).withColumnRenamed("count", "Total")
 
     # Report 2: Top 10 Crimes
@@ -97,7 +97,7 @@ def main():
     r2 = r2.withColumnRenamed("count", "Total")
 
     # Report 3: Monthly stats
-    # Xreiazomaste to Date dimension
+    # We need the Date dimension
     r3 = fact_crime.join(dates, "DateOccured") \
         .groupBy("Year", "Month").count() \
         .orderBy(asc("Year"), asc("Month"))
@@ -110,16 +110,16 @@ def main():
     r4 = r4.withColumnRenamed("count", "Total")
 
     # Report 5: Data Cube (Victim stats)
-    # Erotima me cube
+    # Cube query
     r5 = fact_crime.join(victims, "VictimID") \
         .cube("VictimDescent", "VictimSex", "VictimAge").count() \
         .orderBy("VictimDescent", "VictimSex", "VictimAge")
     r5 = r5.withColumnRenamed("count", "Total")
 
-    # --- Eksagogi se CSV ---
+    # --- Export to CSV ---
     print("Saving results to CSV...")
 
-    # Sosimo ton apotelesmaton (xrisimopoio coalesce(1) gia na bgei ena arxeio)
+    # Save results (use coalesce(1) to produce a single file)
     
     # Reports output
     r1.coalesce(1).write.mode("overwrite").option("header", "true").csv("Outputs_Reports/Report1_AreaPremis")
